@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
-import { findUserById, getUserProfile } from "@/lib/db";
+import {
+  ensureServerlessUserRestored,
+  findUserById,
+  getUserProfile,
+} from "@/lib/db";
 import { User, UserProfile } from "@/types";
 
 const SESSION_COOKIE_NAME = "fluentup_session";
@@ -34,11 +38,33 @@ export function verifyPassword(
   return crypto.timingSafeEqual(a, b);
 }
 
+interface SessionPayload {
+  uid: string;
+  exp: number;
+  user?: User;
+  profile?: Partial<UserProfile>;
+}
+
 export function createSessionToken(userId: string): string {
   const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
-  const payload = Buffer.from(JSON.stringify({ uid: userId, exp })).toString(
-    "base64url"
-  );
+  const user = findUserById(userId) || undefined;
+  const fullProfile = getUserProfile(userId);
+  const profile: Partial<UserProfile> | undefined = fullProfile
+    ? {
+        appName: fullProfile.appName,
+        englishLevel: fullProfile.englishLevel,
+        primaryGoal: fullProfile.primaryGoal,
+        dailyGoalMinutes: fullProfile.dailyGoalMinutes,
+        targetAccent: fullProfile.targetAccent,
+        favoriteTopics: fullProfile.favoriteTopics,
+        correctionMode: fullProfile.correctionMode,
+        onboardingCompleted: fullProfile.onboardingCompleted,
+      }
+    : undefined;
+
+  const payload = Buffer.from(
+    JSON.stringify({ uid: userId, exp, user, profile } satisfies SessionPayload)
+  ).toString("base64url");
   const sig = crypto
     .createHmac("sha256", getAuthSecret())
     .update(payload)
@@ -46,7 +72,7 @@ export function createSessionToken(userId: string): string {
   return `${payload}.${sig}`;
 }
 
-export function verifySessionToken(token: string): string | null {
+export function verifySessionToken(token: string): SessionPayload | null {
   try {
     const parts = token.split(".");
     if (parts.length !== 2) return null;
@@ -57,15 +83,15 @@ export function verifySessionToken(token: string): string | null {
       .digest("base64url");
     const sigBuf = Buffer.from(sig);
     const expBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expBuf.length) return false as unknown as null;
+    if (sigBuf.length !== expBuf.length) return null;
     if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
 
     const decoded = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8")
-    ) as { uid?: string; exp?: number };
+    ) as SessionPayload;
     if (!decoded.uid || !decoded.exp) return null;
     if (decoded.exp < Math.floor(Date.now() / 1000)) return null;
-    return decoded.uid;
+    return decoded;
   } catch {
     return null;
   }
@@ -95,12 +121,17 @@ export async function getAuthenticatedUser(): Promise<{
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!token) return null;
-  const userId = verifySessionToken(token);
-  if (!userId) return null;
+  const sessionData = verifySessionToken(token);
+  if (!sessionData) return null;
 
-  const user = findUserById(userId);
+  let user = findUserById(sessionData.uid);
+  if (!user && sessionData.user) {
+    ensureServerlessUserRestored(sessionData.user, sessionData.profile);
+    user = findUserById(sessionData.uid);
+  }
   if (!user) return null;
-  const profile = getUserProfile(userId);
+
+  const profile = getUserProfile(sessionData.uid);
   if (!profile) return null;
 
   return { user, profile };

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import {
@@ -40,7 +41,9 @@ function openDatabase(): SQLiteDatabase {
     return global.__fluentupDb;
   }
 
-  const dataDir = path.join(process.cwd(), "data");
+  const dataDir = process.env.VERCEL
+    ? path.join(os.tmpdir(), "fluentup-data")
+    : path.join(process.cwd(), "data");
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
@@ -283,6 +286,47 @@ export function findUserById(userId: string): User | null {
     name: String(row.name),
     createdAt: String(row.created_at),
   };
+}
+
+export function ensureServerlessUserRestored(
+  user: User,
+  profileSnapshot?: Partial<UserProfile>
+): void {
+  const db = getDb();
+  const existing = db.prepare(`SELECT id FROM users WHERE id = ?`).get(user.id);
+  if (existing) return;
+
+  db.prepare(
+    `INSERT OR IGNORE INTO users (id, email, name, password_hash, salt, created_at)
+     VALUES (?, ?, ?, 'serverless-restored', 'restored', ?)`
+  ).run(user.id, user.email, user.name, user.createdAt || new Date().toISOString());
+
+  db.prepare(
+    `INSERT OR IGNORE INTO profiles (
+      user_id, app_name, english_level, primary_goal, daily_goal_minutes,
+      target_accent, favorite_topics_json, correction_mode, onboarding_completed
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    user.id,
+    profileSnapshot?.appName || "FluentUp AI",
+    profileSnapshot?.englishLevel || "Intermediate",
+    profileSnapshot?.primaryGoal || "Speak naturally & confidently every day",
+    profileSnapshot?.dailyGoalMinutes || 15,
+    profileSnapshot?.targetAccent || "Neutral / International English",
+    JSON.stringify(
+      profileSnapshot?.favoriteTopics || [
+        "Everyday Life",
+        "Technology & AI",
+        "Career & Interviews",
+      ]
+    ),
+    profileSnapshot?.correctionMode || "instant",
+    profileSnapshot?.onboardingCompleted ? 1 : 0
+  );
+
+  db.prepare(`INSERT OR IGNORE INTO runtime_settings (user_id) VALUES (?)`).run(
+    user.id
+  );
 }
 
 export function getUserProfile(userId: string): UserProfile | null {

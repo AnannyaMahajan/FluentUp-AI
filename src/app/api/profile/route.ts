@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getAuthenticatedUser } from "@/lib/auth";
+import { getAuthenticatedUser, setAuthCookie } from "@/lib/auth";
 import { findUserById, updateUserProfile } from "@/lib/db";
 
 export async function PATCH(req: Request) {
@@ -32,6 +32,7 @@ export async function PATCH(req: Request) {
     });
 
     const updatedUser = findUserById(auth.user.id);
+    await setAuthCookie(auth.user.id);
     return NextResponse.json({ user: updatedUser, profile: updatedProfile });
   } catch (err) {
     console.error("Profile update error:", err);
