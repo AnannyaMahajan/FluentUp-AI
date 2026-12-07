@@ -199,6 +199,24 @@ export function useSpeechSynthesis(
       const targetAccent = options?.accentOverride || accent;
       const containsHinglish = HINGLISH_WORD_REGEX.test(cleanText);
 
+      const isMobile =
+        typeof navigator !== "undefined" &&
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+
+      const fireOnEndSafely = () => {
+        if (!options?.onEnd) return;
+        // On smartphones, wait 350ms after loudspeaker TTS stops so the OS releases audio routing cleanly back to microphone input
+        if (isMobile) {
+          setTimeout(() => {
+            if (!cancelledRef.current) {
+              options.onEnd?.();
+            }
+          }, 350);
+        } else {
+          options.onEnd();
+        }
+      };
+
       // Try server neural TTS first unless fast local preview or Hinglish coaching
       // (browser sequenced sentences give crisp inter-sentence pauses & natural en-IN Hinglish pronunciation)
       if (!options?.preferBrowserImmediate && !containsHinglish) {
@@ -222,7 +240,7 @@ export function useSpeechSynthesis(
               URL.revokeObjectURL(url);
               stopCadenceAnimation();
               setIsSpeaking(false);
-              options?.onEnd?.();
+              fireOnEndSafely();
             };
             audio.onerror = () => {
               URL.revokeObjectURL(url);
@@ -242,8 +260,14 @@ export function useSpeechSynthesis(
         typeof window === "undefined" ||
         !("speechSynthesis" in window)
       ) {
-        options?.onEnd?.();
+        fireOnEndSafely();
         return;
+      }
+
+      try {
+        window.speechSynthesis.resume();
+      } catch {
+        // ignore
       }
 
       const chosenVoice = pickBestBrowserVoice(targetAccent, containsHinglish);
@@ -259,7 +283,7 @@ export function useSpeechSynthesis(
           stopCadenceAnimation();
           setIsSpeaking(false);
           if (!cancelledRef.current) {
-            options?.onEnd?.();
+            fireOnEndSafely();
           }
           return;
         }
@@ -293,7 +317,7 @@ export function useSpeechSynthesis(
           } else {
             stopCadenceAnimation();
             setIsSpeaking(false);
-            options?.onEnd?.();
+            fireOnEndSafely();
           }
         };
 
