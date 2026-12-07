@@ -140,8 +140,12 @@ export async function POST(req: Request) {
               .replace(/```\s*$/i, "")
               .trim();
             const parsed = JSON.parse(cleaned) as { transcript?: string };
+            const rawTranscript = String(parsed.transcript || "").trim();
+            const safeTranscript = /^[\d:\s.,-]+$/.test(rawTranscript)
+              ? ""
+              : rawTranscript;
             return NextResponse.json({
-              transcript: String(parsed.transcript || "").trim(),
+              transcript: safeTranscript,
               durationSeconds: 0,
               confidence: 0.9,
             });
