@@ -143,7 +143,7 @@ export async function POST(
         );
       }
       return NextResponse.json(
-        { error: `AI provider error: ${msg}`, code: "AI_PROVIDER_ERROR" },
+        { error: msg, code: "AI_PROVIDER_ERROR" },
         { status: 502 }
       );
     }

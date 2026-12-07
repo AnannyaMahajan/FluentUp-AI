@@ -126,56 +126,104 @@ function extractJsonObject<T>(raw: string): T {
   }
 }
 
+let lastHealthyGeminiModel: string | null = null;
+
+const RETRYABLE_GEMINI_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504]);
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function callLLMJson<T>(
   provider: ResolvedProvider,
   systemPrompt: string,
   userPrompt: string
 ): Promise<T> {
   if (provider.id === "gemini") {
-    const candidateModels = Array.from(
+    const basePool = Array.from(
       new Set([
+        ...(lastHealthyGeminiModel ? [lastHealthyGeminiModel] : []),
         provider.model,
         "gemini-3.5-flash-lite",
         "gemini-3.5-flash",
+        "gemini-flash-lite-latest",
         "gemini-flash-latest",
+        "gemini-3.1-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
       ])
     );
 
-    let lastErr = "";
-    for (const modelName of candidateModels) {
+    // Full pass across all candidate models, plus one backoff retry on top 3 if all hit a 1s spike
+    const attempts = [
+      ...basePool.map((m) => ({ modelName: m, delayBeforeMs: 0 })),
+      ...basePool.slice(0, 3).map((m) => ({ modelName: m, delayBeforeMs: 850 })),
+    ];
+
+    let lastStatus = 0;
+    for (const { modelName, delayBeforeMs } of attempts) {
+      if (delayBeforeMs > 0) {
+        await sleepMs(delayBeforeMs);
+      }
+
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         modelName
       )}:generateContent?key=${encodeURIComponent(provider.apiKey)}`;
 
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            temperature: 0.7,
-            responseMimeType: "application/json",
-          },
-        }),
-      });
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+            generationConfig: {
+              temperature: 0.7,
+              responseMimeType: "application/json",
+            },
+          }),
+        });
 
-      if (res.ok) {
-        const data = await res.json();
-        const text =
-          data?.candidates?.[0]?.content?.parts
-            ?.map((p: { text?: string }) => p.text || "")
-            .join("") || "";
-        return extractJsonObject<T>(text);
-      }
+        if (res.ok) {
+          const data = await res.json();
+          const text =
+            data?.candidates?.[0]?.content?.parts
+              ?.map((p: { text?: string }) => p.text || "")
+              .join("") || "";
+          const parsed = extractJsonObject<T>(text);
+          lastHealthyGeminiModel = modelName;
+          return parsed;
+        }
 
-      lastErr = `Gemini API error (${res.status}): ${(await res.text()).slice(0, 220)}`;
-      if (res.status !== 404) {
-        break;
+        lastStatus = res.status;
+        if (!RETRYABLE_GEMINI_STATUSES.has(res.status)) {
+          // Non-retryable client auth/key error (e.g. 400 invalid key, 401, 403)
+          const errText = await res.text();
+          // Note: some preview models return 400 for responseMimeType, so keep trying other models on 400 unless key is invalid
+          if (errText.includes("API_KEY_INVALID")) {
+            throw new Error("Invalid Gemini API key configured.");
+          }
+        } else if (res.status === 503 || res.status === 429) {
+          await sleepMs(200);
+        }
+      } catch (err) {
+        if (
+          err instanceof Error &&
+          err.message.includes("Invalid Gemini API key")
+        ) {
+          throw err;
+        }
+        // Network/JSON transient glitch -> fall over to next model
       }
     }
 
-    throw new Error(lastErr || "Gemini API request failed.");
+    throw new Error(
+      lastStatus === 503 || lastStatus === 429
+        ? "AI voice servers are experiencing brief high traffic — please tap the mic and repeat that once more."
+        : "Temporary AI connection hiccup — please try speaking again in a second."
+    );
   }
 
   if (provider.id === "openai" || provider.id === "groq") {
