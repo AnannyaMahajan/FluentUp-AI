@@ -128,6 +128,7 @@ export interface SessionMessage {
   vocabularySuggestions?: VocabularyHighlight[];
   pronunciation?: PronunciationAnalysis | null;
   followUpPrompt?: string;
+  ttsScript?: string;
 }
 
 export interface SessionReport {

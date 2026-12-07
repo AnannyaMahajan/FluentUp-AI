@@ -174,6 +174,7 @@ export async function POST(
       userCorrections: aiOutput.corrections,
       userPronunciation: pronunciation,
       assistantContent: aiOutput.spokenReply,
+      assistantTtsScript: aiOutput.ttsScript,
       vocabSuggestions: aiOutput.vocabularySuggestions,
       elapsedSeconds,
     });

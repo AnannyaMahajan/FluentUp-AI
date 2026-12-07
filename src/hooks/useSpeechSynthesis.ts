@@ -4,15 +4,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AccentTarget } from "@/types";
 import { ACCENT_PROFILES } from "@/lib/curriculum-data";
 
-const HINGLISH_WORD_REGEX =
-  /\b(yahan|nahi|hoga|mein|hum|bolte|hain|lagta|ek|baar|mere|saath|karo|kyunki|matlab|dekho|bilkul|bahut|badiya|shabash|sahi|bola|kaho|aap|tum|thoda|jagah|galat|isliye)\b/i;
+const HINGLISH_OR_DEVANAGARI_REGEX =
+  /[\u0900-\u097F]|\b(yahan|nahi|hoga|mein|hum|bolte|hain|lagta|ek|baar|mere|saath|karo|kyunki|matlab|dekho|bilkul|bahut|badiya|shabash|sahi|bola|kaho|aap|tum|thoda|jagah|galat|isliye)\b/i;
+
+// 44-byte silent PCM WAV used once on first user tap to unlock HTMLAudioElement playback on iOS Safari & Android Chrome
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
 function splitIntoNaturalSentences(text: string): string[] {
-  // Split at sentence endings while preserving punctuation so SpeechSynthesis uses natural intonation
   const rawParts = text
     .replace(/\s+/g, " ")
     .trim()
-    .split(/(?<=[.!?])\s+/);
+    .split(/(?<=[.!?।])\s+/);
 
   const chunks: string[] = [];
   for (const part of rawParts) {
@@ -26,7 +29,7 @@ function isCorrectedModelSentence(sentence: string): boolean {
   return (
     /correct sentence is/i.test(sentence) ||
     /more natural way to say/i.test(sentence) ||
-    /bolte hain/i.test(sentence) ||
+    /bolte hain|बोलते हैं/i.test(sentence) ||
     /^['"][^'"]+['"][.!]?$/.test(sentence.trim())
   );
 }
@@ -41,10 +44,48 @@ export function useSpeechSynthesis(
     new Array(28).fill(0.06)
   );
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const sharedAudioRef = useRef<HTMLAudioElement | null>(null);
+  const currentObjectUrlRef = useRef<string | null>(null);
+  const audioUnlockedRef = useRef<boolean>(false);
   const animIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pauseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelledRef = useRef<boolean>(false);
+
+  // Unlock persistent HTMLAudioElement on first user tap/click so mobile Safari & Chrome allow neural audio playback anytime
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    if (!sharedAudioRef.current) {
+      sharedAudioRef.current = new Audio();
+      sharedAudioRef.current.preload = "auto";
+    }
+
+    const unlockAudio = () => {
+      if (audioUnlockedRef.current || !sharedAudioRef.current) return;
+      audioUnlockedRef.current = true;
+      const el = sharedAudioRef.current;
+      el.src = SILENT_WAV_DATA_URI;
+      el.volume = 0.01;
+      el.play()
+        .then(() => {
+          el.pause();
+          el.volume = 1.0;
+        })
+        .catch(() => {
+          el.volume = 1.0;
+        });
+    };
+
+    window.addEventListener("pointerdown", unlockAudio, { once: true, passive: true });
+    window.addEventListener("touchstart", unlockAudio, { once: true, passive: true });
+    window.addEventListener("click", unlockAudio, { once: true, passive: true });
+
+    return () => {
+      window.removeEventListener("pointerdown", unlockAudio);
+      window.removeEventListener("touchstart", unlockAudio);
+      window.removeEventListener("click", unlockAudio);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -96,9 +137,14 @@ export function useSpeechSynthesis(
       clearTimeout(pauseTimeoutRef.current);
       pauseTimeoutRef.current = null;
     }
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
+    if (sharedAudioRef.current) {
+      sharedAudioRef.current.onended = null;
+      sharedAudioRef.current.onerror = null;
+      sharedAudioRef.current.pause();
+    }
+    if (currentObjectUrlRef.current) {
+      URL.revokeObjectURL(currentObjectUrlRef.current);
+      currentObjectUrlRef.current = null;
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -108,8 +154,25 @@ export function useSpeechSynthesis(
   }, [stopCadenceAnimation]);
 
   const pickBestBrowserVoice = useCallback(
-    (targetAccent: AccentTarget, hasHinglish: boolean): SpeechSynthesisVoice | null => {
+    (targetAccent: AccentTarget, hasHindi: boolean): SpeechSynthesisVoice | null => {
       if (voices.length === 0) return null;
+
+      // If browser fallback has Hindi/Devanagari words, prefer a hi-IN voice (which speaks BOTH Hindi & English clearly!)
+      if (hasHindi) {
+        const hindiVoices = voices.filter((v) =>
+          v.lang.toLowerCase().startsWith("hi")
+        );
+        if (hindiVoices.length > 0) {
+          const sortedHi = [...hindiVoices].sort((a, b) => {
+            const rank = (v: SpeechSynthesisVoice) =>
+              (v.name.toLowerCase().includes("natural") ? 50 : 0) +
+              (v.name.toLowerCase().includes("google") ? 35 : 0) +
+              (v.name.toLowerCase().includes("swara") ? 30 : 0);
+            return rank(b) - rank(a);
+          });
+          return sortedHi[0];
+        }
+      }
 
       if (preferredVoiceURI) {
         const exact = voices.find((v) => v.voiceURI === preferredVoiceURI);
@@ -120,28 +183,6 @@ export function useSpeechSynthesis(
         v.lang.toLowerCase().startsWith("en")
       );
       const baseVoices = englishVoices.length > 0 ? englishVoices : voices;
-
-      // If text contains Romanized Hinglish and user chose Neutral or Indian English,
-      // prefer an en-IN neural voice if available so both English and Hinglish words sound super natural!
-      if (
-        hasHinglish &&
-        (targetAccent === "Neutral / International English" ||
-          targetAccent === "Indian English")
-      ) {
-        const indianEnglish = baseVoices.filter((v) =>
-          v.lang.toLowerCase().startsWith("en-in")
-        );
-        if (indianEnglish.length > 0) {
-          const sortedIn = [...indianEnglish].sort((a, b) => {
-            const rank = (v: SpeechSynthesisVoice) =>
-              (v.name.toLowerCase().includes("natural") ? 50 : 0) +
-              (v.name.toLowerCase().includes("online") ? 30 : 0) +
-              (v.name.toLowerCase().includes("google") ? 20 : 0);
-            return rank(b) - rank(a);
-          });
-          return sortedIn[0];
-        }
-      }
 
       const targetLang = ACCENT_PROFILES[targetAccent]?.langCode || "en-US";
       const langPrefix = targetLang.toLowerCase();
@@ -184,20 +225,22 @@ export function useSpeechSynthesis(
     async (
       text: string,
       options?: {
+        ttsText?: string;
         accentOverride?: AccentTarget;
         rate?: number;
         preferBrowserImmediate?: boolean;
         onEnd?: () => void;
       }
     ) => {
-      const cleanText = text.replace(/[*_#`]/g, "").trim();
-      if (!cleanText) return;
+      const cleanDisplay = text.replace(/[*_#`]/g, "").trim();
+      const cleanTts = (options?.ttsText || text).replace(/[*_#`]/g, "").trim();
+      if (!cleanDisplay && !cleanTts) return;
 
       stopSpeaking();
       cancelledRef.current = false;
 
       const targetAccent = options?.accentOverride || accent;
-      const containsHinglish = HINGLISH_WORD_REGEX.test(cleanText);
+      const containsHindi = HINGLISH_OR_DEVANAGARI_REGEX.test(cleanTts);
 
       const isMobile =
         typeof navigator !== "undefined" &&
@@ -205,7 +248,6 @@ export function useSpeechSynthesis(
 
       const fireOnEndSafely = () => {
         if (!options?.onEnd) return;
-        // On smartphones, wait 350ms after loudspeaker TTS stops so the OS releases audio routing cleanly back to microphone input
         if (isMobile) {
           setTimeout(() => {
             if (!cancelledRef.current) {
@@ -217,41 +259,65 @@ export function useSpeechSynthesis(
         }
       };
 
-      // Try server neural TTS first unless fast local preview or Hinglish coaching
-      // (browser sequenced sentences give crisp inter-sentence pauses & natural en-IN Hinglish pronunciation)
-      if (!options?.preferBrowserImmediate && !containsHinglish) {
+      // Always use Server Neural TTS (Gemini 3.8 Flash Bilingual TTS) for AI coach turns and any Hindi/Hinglish speech!
+      if (!options?.preferBrowserImmediate || containsHindi) {
         try {
           const res = await fetch("/api/speech/synthesize", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: cleanText, accent: targetAccent }),
+            body: JSON.stringify({
+              text: cleanDisplay,
+              ttsText: cleanTts,
+              accent: targetAccent,
+            }),
           });
 
           const contentType = res.headers.get("Content-Type") || "";
           if (res.ok && contentType.includes("audio/") && !cancelledRef.current) {
             const blob = await res.blob();
             const url = URL.createObjectURL(blob);
-            const audio = new Audio(url);
-            audioRef.current = audio;
+            currentObjectUrlRef.current = url;
+
+            const audio = sharedAudioRef.current || new Audio();
+            sharedAudioRef.current = audio;
+            audio.src = url;
+            audio.volume = 1.0;
+
             setIsSpeaking(true);
             startCadenceAnimation();
 
             audio.onended = () => {
-              URL.revokeObjectURL(url);
+              if (currentObjectUrlRef.current === url) {
+                URL.revokeObjectURL(url);
+                currentObjectUrlRef.current = null;
+              }
               stopCadenceAnimation();
               setIsSpeaking(false);
               fireOnEndSafely();
             };
+
             audio.onerror = () => {
-              URL.revokeObjectURL(url);
+              if (currentObjectUrlRef.current === url) {
+                URL.revokeObjectURL(url);
+                currentObjectUrlRef.current = null;
+              }
               stopCadenceAnimation();
               setIsSpeaking(false);
             };
-            await audio.play();
-            return;
+
+            try {
+              await audio.play();
+              return;
+            } catch {
+              // If mobile autoplay blocked audio element, fall through cleanly to Browser SpeechSynthesis
+              if (currentObjectUrlRef.current === url) {
+                URL.revokeObjectURL(url);
+                currentObjectUrlRef.current = null;
+              }
+            }
           }
         } catch {
-          // Gracefully fall through to browser SpeechSynthesis
+          // Gracefully fall through to Browser SpeechSynthesis
         }
       }
 
@@ -270,9 +336,18 @@ export function useSpeechSynthesis(
         // ignore
       }
 
-      const chosenVoice = pickBestBrowserVoice(targetAccent, containsHinglish);
-      const sentences = splitIntoNaturalSentences(cleanText);
-      // Slow, clear, comfortable conversational default rate (0.85) — natural & easy to follow, never robotic
+      const hasDevanagari = /[\u0900-\u097F]/.test(cleanTts);
+      const chosenVoice = pickBestBrowserVoice(
+        targetAccent,
+        hasDevanagari || containsHindi
+      );
+      // Use Devanagari-prepared text only if we found a Hindi-capable browser voice; otherwise use Roman display text
+      const fallbackTextToSpeak =
+        chosenVoice && chosenVoice.lang.toLowerCase().startsWith("hi")
+          ? cleanTts
+          : cleanDisplay;
+
+      const sentences = splitIntoNaturalSentences(fallbackTextToSpeak);
       const baseRate = options?.rate ?? 0.85;
 
       setIsSpeaking(true);
@@ -297,7 +372,6 @@ export function useSpeechSynthesis(
           utterance.lang = ACCENT_PROFILES[targetAccent]?.langCode || "en-US";
         }
 
-        // Speak corrected model sentences slightly slower so every syllable lands clearly
         utterance.rate = isCorrectedModelSentence(sentence)
           ? Math.max(0.76, baseRate - 0.05)
           : baseRate;
@@ -310,7 +384,6 @@ export function useSpeechSynthesis(
             return;
           }
           if (idx + 1 < sentences.length) {
-            // Natural breathing pause between sentences (380ms)
             pauseTimeoutRef.current = setTimeout(() => {
               speakSentenceAt(idx + 1);
             }, 380);
@@ -331,7 +404,13 @@ export function useSpeechSynthesis(
 
       speakSentenceAt(0);
     },
-    [accent, pickBestBrowserVoice, startCadenceAnimation, stopCadenceAnimation, stopSpeaking]
+    [
+      accent,
+      pickBestBrowserVoice,
+      startCadenceAnimation,
+      stopCadenceAnimation,
+      stopSpeaking,
+    ]
   );
 
   useEffect(() => {

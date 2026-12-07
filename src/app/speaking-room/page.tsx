@@ -183,6 +183,7 @@ function SpeakingRoomContent() {
 
         if (autoSpeakAI && data.assistantMsg?.content) {
           speak(data.assistantMsg.content, {
+            ttsText: data.assistantMsg.ttsScript,
             onEnd: () => {
               if (
                 inputMode === "voice" &&
@@ -758,7 +759,9 @@ function SpeakingRoomContent() {
                       {msg.role === "assistant" && (
                         <button
                           type="button"
-                          onClick={() => speak(msg.content)}
+                          onClick={() =>
+                            speak(msg.content, { ttsText: msg.ttsScript })
+                          }
                           className="inline-flex items-center gap-1 hover:underline cursor-pointer"
                         >
                           <Volume2 className="w-3 h-3" /> Replay

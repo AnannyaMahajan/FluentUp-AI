@@ -76,8 +76,12 @@ export function getAIProviderStatus(userId?: string): AIProviderStatus {
     configured: Boolean(active),
     activeProvider: active ? active.id : null,
     availableProviders: providers,
-    serverTtsAvailable: Boolean(openaiKey.trim() || elevenKey.trim()),
-    serverSttAvailable: Boolean(openaiKey.trim() || groqKey.trim()),
+    serverTtsAvailable: Boolean(
+      geminiKey.trim() || openaiKey.trim() || elevenKey.trim()
+    ),
+    serverSttAvailable: Boolean(
+      geminiKey.trim() || openaiKey.trim() || groqKey.trim()
+    ),
   };
 }
 
@@ -290,6 +294,7 @@ async function callLLMJson<T>(
 
 export interface AICoachTurnOutput {
   spokenReply: string;
+  ttsScript: string;
   corrections: GrammarCorrection[];
   vocabularySuggestions: VocabularyHighlight[];
   suspectedPhoneticSlips: Array<{ spoken: string; intended: string }>;
@@ -389,7 +394,8 @@ SPEAKING PACE, CLARITY & LANGUAGE RULES:
 
 Return strictly valid JSON matching this exact structure:
 {
-  "spokenReply": "Your spoken response following all rules above (use Roman alphabet only, never Devanagari)",
+  "spokenReply": "Your chat response for display on screen (write any Hinglish words in clean Roman alphabet like 'Yahan', 'nahi', 'bolte hain', 'Ek baar mere saath repeat karo!')",
+  "ttsScript": "The EXACT same spokenReply prepared for voice pronunciation: write every Hindi word in proper Devanagari Hindi script (e.g., 'यहाँ', 'नहीं', 'होगा', 'में', 'हम', 'बोलते हैं', 'लगता', 'एक बार मेरे साथ', 'करो', 'बिल्कुल सही बोला!') while keeping all English words and quoted English sentences in Latin English script (e.g., \"Ohh, small correction! यहाँ 'go' नहीं, 'went' use होगा because you are talking about yesterday. The correct sentence is: 'Yesterday, I went to college.' एक बार मेरे साथ repeat करो!\"). If there are no Hindi words in this turn, set ttsScript equal to spokenReply.",
   "corrections": [
     {
       "category": "Grammar" | "Tense" | "Preposition" | "Sentence Formation" | "Word Usage" | "Repeated Words" | "Unnatural Expression" | "Common Speaking Mistake",
@@ -433,10 +439,13 @@ Generate your JSON coaching response now.`;
     userPrompt
   );
 
+  const fallbackReply =
+    "That is really interesting! Tell me a little more about how that went for you.";
+  const spokenReply = parsed.spokenReply || fallbackReply;
+
   return {
-    spokenReply:
-      parsed.spokenReply ||
-      "That's really interesting! Tell me a little more about how that went for you.",
+    spokenReply,
+    ttsScript: parsed.ttsScript || spokenReply,
     corrections: Array.isArray(parsed.corrections)
       ? parsed.corrections.map((c) => ({
           category: c.category || "Grammar",

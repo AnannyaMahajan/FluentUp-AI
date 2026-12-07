@@ -158,6 +158,7 @@ export default function DashboardPage() {
         setMessages((prev) => [...prev, result.userMsg, result.assistantMsg]);
         setActiveSession(result.session);
         speak(result.assistantMsg.content, {
+          ttsText: result.assistantMsg.ttsScript,
           onEnd: () => {
             if (activeSessionRef.current?.status === "active") {
               startListeningRef.current?.();

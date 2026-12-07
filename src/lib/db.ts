@@ -940,6 +940,7 @@ export function getSessionMessages(sessionId: string): SessionMessage[] {
       ? JSON.parse(String(row.pronunciation_json))
       : undefined,
     followUpPrompt: row.follow_up_prompt ? String(row.follow_up_prompt) : undefined,
+    ttsScript: row.follow_up_prompt ? String(row.follow_up_prompt) : undefined,
   }));
 }
 
@@ -951,6 +952,7 @@ export function appendSessionTurn(params: {
   userCorrections: GrammarCorrection[];
   userPronunciation: SessionMessage["pronunciation"];
   assistantContent: string;
+  assistantTtsScript?: string;
   vocabSuggestions: SessionMessage["vocabularySuggestions"];
   elapsedSeconds: number;
 }): { userMsg: SessionMessage; assistantMsg: SessionMessage; session: SpeakingSession } {
@@ -998,13 +1000,14 @@ export function appendSessionTurn(params: {
   const assistantMsgId = crypto.randomUUID();
   db.prepare(
     `INSERT INTO messages (
-      id, session_id, role, content, vocab_json, created_at
-    ) VALUES (?, ?, 'assistant', ?, ?, ?)`
+      id, session_id, role, content, vocab_json, follow_up_prompt, created_at
+    ) VALUES (?, ?, 'assistant', ?, ?, ?, ?)`
   ).run(
     assistantMsgId,
     params.sessionId,
     params.assistantContent,
     params.vocabSuggestions ? JSON.stringify(params.vocabSuggestions) : null,
+    params.assistantTtsScript || null,
     nowAssistant
   );
 
