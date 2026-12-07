@@ -139,6 +139,12 @@ export default function DashboardPage() {
             inputMode: "voice",
             telemetry,
             elapsedSeconds: elapsedSec + 3,
+            topic: sessionToUse.topic,
+            mode: sessionToUse.mode,
+            scenarioId: sessionToUse.scenarioId,
+            clientHistory: messagesRef.current
+              .slice(-8)
+              .map((m) => ({ role: m.role, content: m.content })),
           }),
         });
         const result = await res.json();
@@ -171,6 +177,8 @@ export default function DashboardPage() {
 
   const activeSessionRef = useRef<SpeakingSession | null>(null);
   activeSessionRef.current = activeSession;
+  const messagesRef = useRef<SessionMessage[]>([]);
+  messagesRef.current = messages;
   const startListeningRef = useRef<(() => Promise<void>) | null>(null);
 
   const {

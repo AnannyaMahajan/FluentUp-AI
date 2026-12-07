@@ -57,7 +57,8 @@ export async function POST(req: Request) {
       auth.user.id,
       upgradeId,
       transcript,
-      accuracy
+      accuracy,
+      targetSentence
     );
 
     return NextResponse.json({

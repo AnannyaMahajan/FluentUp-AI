@@ -3,6 +3,7 @@ import { getAuthenticatedUser } from "@/lib/auth";
 import {
   appendSessionTurn,
   completeSessionWithReport,
+  ensureServerlessSessionHydrated,
   getOrGenerateDailyVocabulary,
   getRecentMistakes,
   getSessionById,
@@ -41,13 +42,28 @@ export async function POST(
   }
 
   const { id } = await context.params;
-  const session = getSessionById(id, auth.user.id);
-  if (!session) {
-    return NextResponse.json({ error: "Session not found" }, { status: 404 });
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
+  const session =
+    getSessionById(id, auth.user.id) ||
+    ensureServerlessSessionHydrated({
+      sessionId: id,
+      userId: auth.user.id,
+      mode: (body.mode as "daily_meeting" | "free_talk" | "roleplay") || "daily_meeting",
+      scenarioId: body.scenarioId ? String(body.scenarioId) : null,
+      topic: body.topic ? String(body.topic) : "Everyday Conversation",
+      difficultyLevel: auth.profile.englishLevel,
+      clientHistory: Array.isArray(body.clientHistory)
+        ? (body.clientHistory as Array<{ role: "user" | "assistant"; content: string }>)
+        : undefined,
+    });
+
   try {
-    const body = await req.json();
     const action = String(body.action || "turn");
 
     const scenario = session.scenarioId

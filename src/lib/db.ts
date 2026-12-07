@@ -41,11 +41,18 @@ function openDatabase(): SQLiteDatabase {
     return global.__fluentupDb;
   }
 
-  const dataDir = process.env.VERCEL
+  let dataDir = process.env.VERCEL
     ? path.join(os.tmpdir(), "fluentup-data")
     : path.join(process.cwd(), "data");
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
+  try {
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+  } catch {
+    dataDir = path.join(os.tmpdir(), "fluentup-data");
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
   }
 
   const dbPath = path.join(dataDir, "fluentup.sqlite");
@@ -633,21 +640,38 @@ export function markVocabularyPracticed(
   userId: string,
   vocabId: string,
   transcript: string,
-  clarityScore: number | null
+  clarityScore: number | null,
+  targetWord?: string
 ): VocabularyItem | null {
   const db = getDb();
+  getOrGenerateDailyVocabulary(userId);
+
+  let row = db
+    .prepare(`SELECT * FROM daily_vocabulary WHERE id = ? AND user_id = ?`)
+    .get(vocabId, userId);
+
+  if (!row && targetWord) {
+    row = db
+      .prepare(
+        `SELECT * FROM daily_vocabulary WHERE LOWER(word) = LOWER(?) AND user_id = ?`
+      )
+      .get(targetWord, userId);
+  }
+
+  const resolvedId = row ? String(row.id) : vocabId;
+
   db.prepare(
     `UPDATE daily_vocabulary
      SET practiced = 1, practice_transcript = ?, clarity_score = ?
      WHERE id = ? AND user_id = ?`
-  ).run(transcript, clarityScore, vocabId, userId);
+  ).run(transcript, clarityScore, resolvedId, userId);
 
   recordPracticeActivityForStreak(userId);
 
-  const row = db
+  const updated = db
     .prepare(`SELECT * FROM daily_vocabulary WHERE id = ? AND user_id = ?`)
-    .get(vocabId, userId);
-  return row ? mapVocabRow(row) : null;
+    .get(resolvedId, userId);
+  return updated ? mapVocabRow(updated) : null;
 }
 
 function mapVocabRow(row: Record<string, unknown>): VocabularyItem {
@@ -737,14 +761,25 @@ export function markUpgradePracticed(
   userId: string,
   upgradeId: string,
   transcript: string,
-  accuracy: number
+  accuracy: number,
+  targetSentence?: string
 ): SentenceUpgradeItem | null {
   const db = getDb();
-  const existing = db
+  getOrGenerateDailyUpgrades(userId);
+
+  let existing = db
     .prepare(`SELECT * FROM daily_upgrades WHERE id = ? AND user_id = ?`)
     .get(upgradeId, userId);
+  if (!existing && targetSentence) {
+    existing = db
+      .prepare(
+        `SELECT * FROM daily_upgrades WHERE LOWER(natural_sentence) = LOWER(?) AND user_id = ?`
+      )
+      .get(targetSentence, userId);
+  }
   if (!existing) return null;
 
+  const resolvedId = String(existing.id);
   const prevBest =
     existing.best_accuracy !== null && existing.best_accuracy !== undefined
       ? Number(existing.best_accuracy)
@@ -755,13 +790,13 @@ export function markUpgradePracticed(
     `UPDATE daily_upgrades
      SET practiced = 1, best_accuracy = ?, last_transcript = ?
      WHERE id = ? AND user_id = ?`
-  ).run(nextBest, transcript, upgradeId, userId);
+  ).run(nextBest, transcript, resolvedId, userId);
 
   recordPracticeActivityForStreak(userId);
 
   const updated = db
     .prepare(`SELECT * FROM daily_upgrades WHERE id = ? AND user_id = ?`)
-    .get(upgradeId, userId);
+    .get(resolvedId, userId);
   return updated ? mapUpgradeRow(updated) : null;
 }
 
@@ -831,6 +866,50 @@ export function getSessionById(sessionId: string, userId: string): SpeakingSessi
     .prepare(`SELECT * FROM sessions WHERE id = ? AND user_id = ?`)
     .get(sessionId, userId);
   return row ? mapSessionRow(row) : null;
+}
+
+export function ensureServerlessSessionHydrated(params: {
+  sessionId: string;
+  userId: string;
+  mode?: SessionMode;
+  scenarioId?: string | null;
+  topic?: string;
+  difficultyLevel: UserProfile["englishLevel"];
+  clientHistory?: Array<{ role: "user" | "assistant"; content: string }>;
+}): SpeakingSession {
+  const existing = getSessionById(params.sessionId, params.userId);
+  if (existing) return existing;
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO sessions (
+      id, user_id, mode, scenario_id, topic, difficulty_level, started_at, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active')`
+  ).run(
+    params.sessionId,
+    params.userId,
+    params.mode || "daily_meeting",
+    params.scenarioId || null,
+    params.topic || "Everyday Conversation",
+    params.difficultyLevel,
+    now
+  );
+
+  if (Array.isArray(params.clientHistory) && params.clientHistory.length > 0) {
+    const stmt = db.prepare(
+      `INSERT INTO messages (id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    params.clientHistory.forEach((m, idx) => {
+      if (m && (m.role === "user" || m.role === "assistant") && m.content) {
+        const ts = new Date(Date.now() - (params.clientHistory!.length - idx) * 1000).toISOString();
+        stmt.run(crypto.randomUUID(), params.sessionId, m.role, String(m.content), ts);
+      }
+    });
+  }
+
+  return getSessionById(params.sessionId, params.userId)!;
 }
 
 export function listUserSessions(userId: string, limit = 50): SpeakingSession[] {

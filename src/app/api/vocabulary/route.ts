@@ -103,7 +103,8 @@ export async function POST(req: Request) {
           auth.user.id,
           vocabId,
           transcript,
-          analysis.clarityScore
+          analysis.clarityScore,
+          targetWord
         )
       : null;
 

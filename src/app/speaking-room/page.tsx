@@ -97,6 +97,8 @@ function SpeakingRoomContent() {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const sessionRef = useRef<SpeakingSession | null>(null);
   sessionRef.current = session;
+  const messagesRef = useRef<SessionMessage[]>([]);
+  messagesRef.current = messages;
   const practiceTargetRef = useRef<string | null>(null);
   practiceTargetRef.current = practiceTarget;
   const handsFreeRef = useRef<boolean>(handsFree);
@@ -158,6 +160,12 @@ function SpeakingRoomContent() {
             inputMode,
             telemetry,
             elapsedSeconds: elapsedSec + 2,
+            topic: currentSession.topic,
+            mode: currentSession.mode,
+            scenarioId: currentSession.scenarioId,
+            clientHistory: messagesRef.current
+              .slice(-8)
+              .map((m) => ({ role: m.role, content: m.content })),
           }),
         });
         const data = await res.json();
